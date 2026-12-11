@@ -26,7 +26,7 @@ Also available:
 3. **Do** install `OverheadFlights.saver` and let the user pick it under **自訂 / Custom**.
 4. **Do** leave start timing to System Settings (or only set `moduleDict` if asked).
 5. Non-commercial / portfolio use; respect ADS-B API & adsbdb terms.
-6. **Do not** hardcode anyone’s home / personal coordinates in the repo. Location is user-confirmed only (`~/Library/Application Support/OverheadFlights/location.json`). Until set → black screen.
+6. **Do not** hardcode anyone’s home / personal coordinates in the repo. Location lives only in `~/Library/Application Support/OverheadFlights/location.json` (App/web confirm, or saver first-run one-shot GPS). Until set → black screen.
 
 ## Prerequisites
 
@@ -93,13 +93,14 @@ Needs localhost or https for geolocation.
 | In Settings list | 自訂 → OverheadFlights visible |
 | Live data | After saver starts full-screen, a nearby flight may appear (or black if none / location unset) |
 | Timing preserved | Start delay still user’s value (e.g. 20 min) |
-| Location set | Open App or web once → confirm “使用目前位置”; file appears under Application Support |
+| Location set | Full-screen preview once (first-run GPS) or open App/web → confirm; file under Application Support |
+| Release zip | `macos/package-release.sh 1.0.0` → `dist/release/OverheadFlights-macOS-*.zip` |
 
 ## Location (privacy)
 
-- **No personal coordinates in git.** Friends set their own on first App/web open.
-- Screensaver **only reads** the confirmed file; it does not poll GPS or prompt.
-- City-scale move (~30 km): App/web asks once whether to update; never auto-switches.
+- **No personal coordinates in git.**
+- Screensaver: one-shot GPS only if no saved file; no continuous watch.
+- App/web: city-scale move (~30 km) asks once whether to update.
 
 ## Data sources
 

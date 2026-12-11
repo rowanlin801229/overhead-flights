@@ -9,11 +9,10 @@ static const double kOFRadiusKm = 40.0;
 static const double kOFMinAltM = 500.0;
 static const NSTimeInterval kOFPollSeconds = 90.0;
 // Policy: no hardcoded personal coordinates in this repo.
-// Screensaver never prompts / never auto-switches GPS.
-// It only reads a user-confirmed file:
-//   ~/Library/Application Support/OverheadFlights/location.json
-// (written when the user confirms a location in the App or web preview).
-// Until that file exists → stay black (no API query).
+// Prefer ~/Library/Application Support/OverheadFlights/location.json
+// (written by App/web after the user confirms, or by a one-shot first-run GPS fix).
+// No continuous GPS. No personal default lat/lon in source.
+// Until a location exists → stay black (no API query).
 
 static void OFLog(NSString *msg) {
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
@@ -310,9 +309,10 @@ static CGFloat OFMapRange(CGFloat v, CGFloat inMin, CGFloat inMax, CGFloat outMi
 
 @end
 
-@interface OverheadFlightsView : ScreenSaverView
+@interface OverheadFlightsView : ScreenSaverView <CLLocationManagerDelegate>
+@property (nonatomic, strong) CLLocationManager *locationManager;
 @property (nonatomic, assign) CLLocationCoordinate2D lastCoordinate;
-@property (nonatomic, assign) BOOL hasCoordinate; // YES when location.json provided a fix
+@property (nonatomic, assign) BOOL hasCoordinate; // YES when location.json or first-run GPS provided a fix
 @property (nonatomic, assign) BOOL didStart;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, strong) NSURLSessionDataTask *inflightTask;
@@ -442,7 +442,7 @@ static double OFBearingDeg(double lat1, double lon1, double lat2, double lon2) {
     self.animationTimeInterval = 0;
     self.lastTypographySize = -1;
 
-    // Saved location only (user confirmed in App/web). Else stay unset → black.
+    // Saved location first. If missing, one-shot GPS on first full-screen run (see startFirstRunLocationIfNeeded).
     self.hasCoordinate = NO;
     self.lastCoordinate = kCLLocationCoordinate2DInvalid;
     CLLocationCoordinate2D saved = [self loadPersistedCoordinate];
@@ -450,9 +450,9 @@ static double OFBearingDeg(double lat1, double lon1, double lat2, double lon2) {
         !(fabs(saved.latitude) < 0.0001 && fabs(saved.longitude) < 0.0001)) {
         self.lastCoordinate = saved;
         self.hasCoordinate = YES;
-        OFLog(@"using user-confirmed saved location");
+        OFLog(@"using saved location");
     } else {
-        OFLog(@"no saved location — black until user confirms in App/web");
+        OFLog(@"no saved location yet");
     }
 
     BOOL preview = self.isPreview;
@@ -467,6 +467,7 @@ static double OFBearingDeg(double lat1, double lon1, double lat2, double lon2) {
     // Full-screen: native ethereal fog + AppKit flight type on top.
     [self installEtherealBackground];
     [self installLiveUI];
+    [self startFirstRunLocationIfNeeded];
     [self startNativePolling];
 }
 
@@ -1006,10 +1007,11 @@ static NSString *OFRouteLabel(NSDictionary *place) {
     // Re-read saved location in case the user confirmed a move in the App since last run.
     CLLocationCoordinate2D saved = [self loadPersistedCoordinate];
     if (CLLocationCoordinate2DIsValid(saved) &&
-        !(saved.latitude == 0.0 && saved.longitude == 0.0)) {
+        !(fabs(saved.latitude) < 0.0001 && fabs(saved.longitude) < 0.0001)) {
         self.lastCoordinate = saved;
         self.hasCoordinate = YES;
     }
+    [self startFirstRunLocationIfNeeded];
     [self startNativePolling];
 }
 
@@ -1190,9 +1192,9 @@ static NSString *OFRouteLabel(NSDictionary *place) {
     return best;
 }
 
-#pragma mark - Location (read-only in screensaver)
+#pragma mark - Location
 
-/// Written by App / web when the user confirms a location. Screensaver only reads.
+/// Shared with the App / web preview. Written after user confirm, or first-run GPS in the saver.
 - (NSURL *)locationFileURL {
     NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:
                      @"Library/Application Support/OverheadFlights"];
@@ -1224,6 +1226,80 @@ static NSString *OFRouteLabel(NSDictionary *place) {
         return kCLLocationCoordinate2DInvalid;
     }
     return CLLocationCoordinate2DMake(la, lo);
+}
+
+- (void)persistCoordinate:(CLLocationCoordinate2D)c {
+    if (!CLLocationCoordinate2DIsValid(c)) { return; }
+    NSDictionary *payload = @{
+        @"lat": @(c.latitude),
+        @"lon": @(c.longitude),
+        @"confirmed": @YES,
+        @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (data) {
+        [data writeToURL:[self locationFileURL] atomically:YES];
+    }
+}
+
+/// One-shot only when no saved location exists. Does not watch or re-prompt later.
+- (void)startFirstRunLocationIfNeeded {
+    if (self.isPreview || self.hasCoordinate) { return; }
+    if (self.locationManager) { return; }
+
+    CLLocationManager *m = [CLLocationManager new];
+    m.delegate = self;
+    m.desiredAccuracy = kCLLocationAccuracyKilometer;
+    self.locationManager = m;
+
+    CLAuthorizationStatus status;
+    if (@available(macOS 11.0, *)) {
+        status = m.authorizationStatus;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        status = [CLLocationManager authorizationStatus];
+#pragma clang diagnostic pop
+    }
+    OFLog([NSString stringWithFormat:@"first-run location status=%d", (int)status]);
+    if (status == kCLAuthorizationStatusNotDetermined) {
+        [m requestWhenInUseAuthorization];
+    }
+    [m requestLocation];
+}
+
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    CLAuthorizationStatus status;
+    if (@available(macOS 11.0, *)) {
+        status = manager.authorizationStatus;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        status = [CLLocationManager authorizationStatus];
+#pragma clang diagnostic pop
+    }
+    if (status == kCLAuthorizationStatusAuthorizedAlways ||
+        status == kCLAuthorizationStatusAuthorized) {
+        if (!self.hasCoordinate) {
+            [manager requestLocation];
+        }
+    }
+}
+
+- (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
+    CLLocation *loc = locations.lastObject;
+    if (!loc || self.hasCoordinate) { return; }
+    self.lastCoordinate = loc.coordinate;
+    self.hasCoordinate = YES;
+    [self persistCoordinate:loc.coordinate];
+    OFLog(@"first-run location saved");
+    [manager stopUpdatingLocation];
+    [self fetchAndShowFlights];
+}
+
+- (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
+    OFLog([NSString stringWithFormat:@"first-run location fail %@ — stay black until App/web sets location",
+           error.localizedDescription]);
 }
 
 @end

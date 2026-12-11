@@ -3,6 +3,7 @@ macos/build/
 macos/Web/
 macos-app/build/
 macos-app/dist/
+dist/
 **/DerivedData/
 *.xcuserstate
 xcuserdata/
